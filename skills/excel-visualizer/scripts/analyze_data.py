@@ -210,10 +210,22 @@ def full_analysis(data):
     numeric_cols = [c for c in result["columns"] if c.get("type") == "numeric"]
     text_cols = [c for c in result["columns"] if c.get("type") == "text"]
 
+    # 检测是否有时间列
+    time_columns = [p for p in result["patterns"] if p.get("type") == "date"]
+    has_time_column = len(time_columns) > 0
+    time_column_names = []
+    if has_time_column:
+        for p in time_columns:
+            if "details" in p:
+                for d in p["details"]:
+                    time_column_names.append(d.get("column", ""))
+
     result["summary"] = {
         "numeric_columns": len(numeric_cols),
         "text_columns": len(text_cols),
         "columns_with_empty": sum(1 for c in result["columns"] if c.get("empty_count", 0) > 0),
+        "has_time_column": has_time_column,
+        "time_column_names": time_column_names,
         "recommendations": generate_recommendations(result)
     }
 

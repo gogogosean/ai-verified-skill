@@ -31,8 +31,41 @@ def get_color_palette():
     ]
 
 
-def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue"):
-    """生成仪表盘风格的 HTML"""
+def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue", config=None, cli_args=None):
+    """生成仪表盘风格的 HTML
+
+    Args:
+        data: 原始数据 JSON
+        analysis: 分析结果 JSON
+        output_path: 输出文件路径
+        title: 页面标题
+        theme: 主题风格
+        config: 配置文件 (dict from JSON)
+        cli_args: 命令行参数对象
+    """
+
+    # 解析配置
+    if config is None:
+        config = {}
+
+    # 从 config 或 cli_args 获取配置
+    primary_group_name = config.get("primary_group") or (cli_args.primary_group if cli_args else None)
+    secondary_group_name = config.get("secondary_group") or (cli_args.secondary_group if cli_args else None)
+    show_pie = config.get("show_pie", True) if not (cli_args and cli_args.no_pie) else False
+    show_trend = config.get("show_trend", True) if not (cli_args and cli_args.no_trend) else False
+    show_table = config.get("show_table", True) if not (cli_args and cli_args.no_table) else False
+    max_items = config.get("max_category_items", 10)
+
+    # 处理多分组字段（--groups 参数）
+    group_fields = []
+    if cli_args and cli_args.groups:
+        group_fields = [g.strip() for g in cli_args.groups.split(",")]
+    elif config.get("group_fields"):
+        group_fields = config.get("group_fields", [])
+
+    # 如果有 --groups 参数，覆盖 primary_group_name
+    if group_fields:
+        primary_group_name = group_fields[0] if group_fields else primary_group_name
 
     # 主题配色
     themes = {
@@ -72,8 +105,15 @@ def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue
     total_rows = overview.get("total_rows", 0)
     total_cols = overview.get("total_columns", 0)
 
-    # 找出最适合展示的分类列
-    main_category = group_analysis[0] if group_analysis else None
+    # 根据配置选择分组字段
+    main_category = None
+    if primary_group_name:
+        for g in group_analysis:
+            if g["column"] == primary_group_name:
+                main_category = g
+                break
+    if not main_category and group_analysis:
+        main_category = group_analysis[0]
 
     # 计算数值列的总和
     numeric_sum = 0
@@ -116,11 +156,28 @@ def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue
     """
 
     # ====== 左侧分类列表 ======
+    # 支持多个分组字段的展示
     category_html = ""
-    if main_category:
-        dist = main_category.get("distribution", [])[:8]
+
+    # 确定要展示的分组列表
+    display_groups = []
+
+    if group_fields:
+        # 用户指定了要展示的分组字段
+        for field_name in group_fields:
+            for g in group_analysis:
+                if g["column"] == field_name:
+                    display_groups.append(g)
+                    break
+    elif main_category:
+        # 默认只展示主分组
+        display_groups.append(main_category)
+
+    # 为每个分组生成卡片
+    colors = get_color_palette()
+    for group_idx, g in enumerate(display_groups[:4]):  # 最多4个分组
+        dist = g.get("distribution", [])[:8]
         max_count = dist[0]["count"] if dist else 1
-        colors = get_color_palette()
 
         items_html = ""
         for i, d in enumerate(dist):
@@ -137,11 +194,11 @@ def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue
             </div>
             """
 
-        category_html = f"""
+        category_html += f"""
         <div class="card">
             <div class="card-header">
-                <h3>{escape_html(main_category['column'])}</h3>
-                <span class="badge">{main_category['unique_values']} 项</span>
+                <h3>{escape_html(g['column'])}</h3>
+                <span class="badge">{g['unique_values']} 项</span>
             </div>
             <div class="card-body">
                 {items_html}
@@ -150,11 +207,25 @@ def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue
         """
 
     # ====== 中间饼图数据 ======
-    # 找出第二个分组作为饼图数据
+    # 根据配置选择饼图分组
     pie_html = ""
-    if len(group_analysis) > 1:
-        second_group = group_analysis[1]
-        dist = second_group.get("distribution", [])[:6]
+    if show_pie:
+        # 找出配置的分组或默认第二个
+        second_group = None
+        if secondary_group_name:
+            for g in group_analysis:
+                if g["column"] == secondary_group_name:
+                    second_group = g
+                    break
+        if not second_group:
+            # 排除主分组后的第一个
+            for g in group_analysis:
+                if g != main_category:
+                    second_group = g
+                    break
+
+        if second_group:
+            dist = second_group.get("distribution", [])[:6]
         colors = get_color_palette()
 
         pie_labels = json.dumps([str(d["value"]) for d in dist])
@@ -278,13 +349,16 @@ def generate_dashboard_html(data, analysis, output_path, title=None, theme="blue
 
     # ====== 底部数据表格 ======
     table_html = ""
-    if table_data:
+    if show_table and table_data:
         # 只显示前10列
         display_headers = headers[:10]
         header_html = "".join([f"<th>{escape_html(h)}</th>" for h in display_headers])
 
+        # 获取配置的行数（优先使用 CLI 参数）
+        table_rows = (cli_args.table_rows if cli_args and hasattr(cli_args, 'table_rows') else None) or config.get("table_rows", 30)
+
         rows_html = ""
-        for row in table_data[:30]:  # 最多30行
+        for row in table_data[:table_rows]:
             cells = "".join([f"<td>{escape_html(str(cell))[:50]}</td>" for cell in row[:10]])
             rows_html += f"<tr>{cells}</tr>"
 
@@ -525,6 +599,14 @@ def main():
     parser.add_argument("output_html", help="输出 HTML 文件路径")
     parser.add_argument("--title", help="报告标题")
     parser.add_argument("--theme", default="blue", choices=["blue", "green", "dark"], help="主题风格")
+    parser.add_argument("--config", help="配置文件 JSON (可选，用于自定义分组等)")
+    parser.add_argument("--primary-group", help="主分组字段名（单字段）")
+    parser.add_argument("--secondary-group", help="饼图分组字段名")
+    parser.add_argument("--groups", help="多分组字段，用逗号分隔，如：服务器品牌,故障类型")
+    parser.add_argument("--no-pie", action="store_true", help="不显示饼图")
+    parser.add_argument("--no-trend", action="store_true", help="不显示柱状图")
+    parser.add_argument("--no-table", action="store_true", help="不显示数据表格")
+    parser.add_argument("--table-rows", type=int, default=30, help="表格显示行数")
 
     args = parser.parse_args()
 
@@ -545,9 +627,25 @@ def main():
         print(json.dumps({"error": f"JSON 解析失败: {str(e)}"}))
         sys.exit(1)
 
-    # 生成报告
+    # 读取配置文件（如果提供）
+    config = None
+    if args.config:
+        if os.path.exists(args.config):
+            try:
+                with open(args.config, "r", encoding="utf-8") as f:
+                    config = json.load(f)
+            except:
+                pass
+
+    # 生成报告（传递配置）
     try:
-        output_path = generate_dashboard_html(data, analysis, args.output_html, args.title, args.theme)
+        output_path = generate_dashboard_html(
+            data, analysis, args.output_html,
+            title=args.title,
+            theme=args.theme,
+            config=config,
+            cli_args=args
+        )
         print(json.dumps({"success": True, "output": output_path}))
     except Exception as e:
         print(json.dumps({"error": f"生成报告失败: {str(e)}"}))
